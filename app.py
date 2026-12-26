@@ -41,6 +41,45 @@ def init_db():
             detected_at TEXT NOT NULL
         )""")
 
+
+def load_state():
+    with connect() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS monitor_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            is_live INTEGER,
+            title TEXT,
+            started_at TEXT,
+            last_check TEXT
+        )""")
+        row = conn.execute(
+            "SELECT is_live, title, started_at, last_check FROM monitor_state WHERE id = 1"
+        ).fetchone()
+        if row:
+            status.update(
+                is_live=None if row["is_live"] is None else bool(row["is_live"]),
+                title=row["title"],
+                started_at=row["started_at"],
+                last_check=row["last_check"]
+            )
+
+def save_state():
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO monitor_state(id, is_live, title, started_at, last_check)
+               VALUES(1, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 is_live=excluded.is_live,
+                 title=excluded.title,
+                 started_at=excluded.started_at,
+                 last_check=excluded.last_check""",
+            (
+                None if status["is_live"] is None else int(status["is_live"]),
+                status["title"],
+                status["started_at"],
+                status["last_check"]
+            )
+        )
+
 async def get_token(client):
     client_id = os.getenv("KICK_CLIENT_ID", "")
     client_secret = os.getenv("KICK_CLIENT_SECRET", "")
@@ -124,6 +163,7 @@ async def monitor():
                     last_check=datetime.now(timezone.utc).isoformat(),
                     error=None
                 )
+                save_state()
                 # Verificação leve offline; acompanhamento mais frequente durante a live.
                 delay = LIVE_POLL_SECONDS if live else OFFLINE_POLL_SECONDS
 
@@ -145,6 +185,7 @@ async def monitor():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    load_state()
     task = asyncio.create_task(monitor())
     yield
     task.cancel()
