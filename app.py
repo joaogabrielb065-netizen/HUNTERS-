@@ -18,7 +18,8 @@ log = logging.getLogger("radar")
 API = "https://api.kick.com"
 TOKEN_URL = "https://id.kick.com/oauth/token"
 SLUG = os.getenv("KICK_CHANNEL_SLUG", "renatogarcia").strip().lower()
-POLL_SECONDS = max(30, int(os.getenv("POLL_SECONDS", "60")))
+OFFLINE_POLL_SECONDS = max(60, int(os.getenv("OFFLINE_POLL_SECONDS", "300")))
+LIVE_POLL_SECONDS = max(15, int(os.getenv("LIVE_POLL_SECONDS", "30")))
 DB_PATH = Path(os.getenv("DATABASE_PATH", "data/radar.db"))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -99,6 +100,7 @@ async def monitor():
                     user_id = None
                 if user_id is None:
                     user_id = await find_channel_id(client, token)
+
                 stream = await get_live(client, token, user_id)
                 live = stream is not None
                 title = (stream or {}).get("title")
@@ -108,16 +110,27 @@ async def monitor():
                 if previous is None and live:
                     save_event("detected_live_on_startup", title, started, None)
                 elif previous is not None and live != previous:
-                    save_event("started" if live else "ended",
+                    save_event(
+                        "started" if live else "ended",
                         title if live else status.get("title"),
                         started if live else status.get("started_at"),
-                        None if live else datetime.now(timezone.utc).isoformat())
+                        None if live else datetime.now(timezone.utc).isoformat()
+                    )
 
-                status.update(is_live=live, title=title, started_at=started,
-                    last_check=datetime.now(timezone.utc).isoformat(), error=None)
+                status.update(
+                    is_live=live,
+                    title=title,
+                    started_at=started,
+                    last_check=datetime.now(timezone.utc).isoformat(),
+                    error=None
+                )
+                # Verificação leve offline; acompanhamento mais frequente durante a live.
+                delay = LIVE_POLL_SECONDS if live else OFFLINE_POLL_SECONDS
+
             except httpx.HTTPStatusError as exc:
                 status["error"] = f"Erro HTTP da Kick: {exc.response.status_code}"
                 log.warning(status["error"])
+                delay = OFFLINE_POLL_SECONDS
                 if exc.response.status_code == 401:
                     token = None
                 if exc.response.status_code == 404:
@@ -125,7 +138,9 @@ async def monitor():
             except Exception as exc:
                 status["error"] = str(exc)
                 log.exception("Falha na consulta da Kick")
-            await asyncio.sleep(POLL_SECONDS)
+                delay = OFFLINE_POLL_SECONDS
+
+            await asyncio.sleep(delay)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -138,7 +153,7 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
 
-app = FastAPI(title="Radar dos Hunters", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Radar dos Hunters", version="0.2.0", lifespan=lifespan)
 
 @app.get("/health")
 async def health():
@@ -166,5 +181,6 @@ async def home():
 <p><b>Canal:</b> @{SLUG}</p><p><b>Título:</b> {status.get("title") or "—"}</p>
 <p><b>Início:</b> {status.get("started_at") or "—"}</p>
 <p><b>Última consulta:</b> {status.get("last_check") or "Aguardando"}</p>
+<p><b>Intervalo atual:</b> {LIVE_POLL_SECONDS if status.get("is_live") else OFFLINE_POLL_SECONDS} segundos</p>
 <p style="color:#ffaaaa">{status.get("error") or ""}</p>
 <a style="color:#e6c36a" href="/events">Histórico de transmissões</a></main></body></html>"""
